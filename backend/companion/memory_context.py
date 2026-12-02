@@ -71,7 +71,7 @@ def select_memories_for_context(
     approved_sensitive: dict[str, str] | None = None,
 ) -> list[dict]:
     query_terms = _terms(query)
-    context_terms = _terms(supplemental_context)
+    context_terms = _terms(supplemental_context) if not query_terms else set()
     if (not query_terms and not context_terms) or limit <= 0:
         return []
     now = _timestamp(now_iso) if now_iso else datetime.now(timezone.utc)

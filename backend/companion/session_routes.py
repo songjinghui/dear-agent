@@ -1,6 +1,7 @@
 """HTTP endpoints and handlers for the session domain."""
 
 from .common import *  # noqa: F403
+from .chat_turns import has_active_turn, interrupt_active_turn
 
 
 def get_session_chat_status(session_id: str) -> dict:
@@ -43,6 +44,17 @@ def get_session_chat_status(session_id: str) -> dict:
 def session_chat_status(session_id: str) -> dict:
     return get_session_chat_status(session_id)
 
+
+@app.post("/api/sessions/{session_id}/interrupt")
+async def interrupt_session_chat(session_id: str) -> dict:
+    with connect() as db:
+        session = db.execute("SELECT origin FROM sessions WHERE id=?", (session_id,)).fetchone()
+    if not session:
+        raise HTTPException(404, "对话不存在")
+    if session["origin"] not in {"native", "continued"}:
+        raise HTTPException(403, "历史会话请先选择「继续此会话」。")
+    return {"interrupted": await interrupt_active_turn(session_id)}
+
 @app.get("/api/sessions")
 def list_sessions() -> list[dict]:
     with connect() as db:
@@ -54,6 +66,10 @@ class SessionInput(BaseModel):
     title: str = "新的对话"
 
 
+class SessionTitleInput(BaseModel):
+    title: str = Field(min_length=1, max_length=80)
+
+
 @app.post("/api/sessions")
 def create_session(payload: SessionInput = SessionInput()) -> dict:
     with connect() as db:
@@ -61,6 +77,7 @@ def create_session(payload: SessionInput = SessionInput()) -> dict:
         existing = db.execute(
             "SELECT s.* FROM sessions s WHERE s.origin='native' "
             "AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.session_id=s.id) "
+            "AND NOT EXISTS (SELECT 1 FROM external_materials e WHERE e.session_id=s.id) "
             "ORDER BY s.updated_at DESC LIMIT 1"
         ).fetchone()
         if existing:
@@ -74,6 +91,57 @@ def create_session(payload: SessionInput = SessionInput()) -> dict:
         )
     session["origin"] = "native"
     return session
+
+
+@app.patch("/api/sessions/{session_id}/title")
+def rename_session(session_id: str, payload: SessionTitleInput) -> dict:
+    title = payload.title.strip()
+    if not title:
+        raise HTTPException(422, "会话名称不能为空。")
+    if len(title) > 80:
+        raise HTTPException(422, "会话名称不能超过 80 个字符。")
+    with connect() as db:
+        session = db.execute("SELECT origin FROM sessions WHERE id=?", (session_id,)).fetchone()
+        if not session:
+            raise HTTPException(404, "对话不存在。")
+        if session["origin"] != "native":
+            raise HTTPException(403, "历史会话请在「历史档案」中重命名。")
+        db.execute("UPDATE sessions SET title=?,updated_at=? WHERE id=?", (title, now(), session_id))
+        updated = db.execute("SELECT * FROM sessions WHERE id=?", (session_id,)).fetchone()
+    return dict(updated)
+
+
+@app.delete("/api/sessions/{session_id}")
+def delete_session(session_id: str) -> dict:
+    if has_active_turn(session_id):
+        raise HTTPException(409, "当前对话正在生成回复，请先停止再删除。")
+    with connect() as db:
+        session = db.execute("SELECT origin FROM sessions WHERE id=?", (session_id,)).fetchone()
+        if not session:
+            raise HTTPException(404, "对话不存在。")
+        if session["origin"] != "native":
+            raise HTTPException(403, "历史会话请在「历史档案」中删除。")
+        message_ids = [row["id"] for row in db.execute("SELECT id FROM messages WHERE session_id=?", (session_id,)).fetchall()]
+        if message_ids:
+            try:
+                db.executemany("DELETE FROM messages_fts WHERE message_id=?", [(message_id,) for message_id in message_ids])
+            except sqlite3.OperationalError:
+                pass
+        db.execute("DELETE FROM model_call_logs WHERE session_id=?", (session_id,))
+        db.execute("DELETE FROM sessions WHERE id=?", (session_id,))
+        for memory in db.execute("SELECT id,source_refs FROM memories").fetchall():
+            try:
+                refs = json.loads(memory["source_refs"] or "[]")
+            except (TypeError, json.JSONDecodeError):
+                continue
+            changed = False
+            for reference in refs:
+                if isinstance(reference, dict) and reference.get("session_id") == session_id:
+                    reference["source_deleted"] = True
+                    changed = True
+            if changed:
+                db.execute("UPDATE memories SET source_refs=? WHERE id=?", (json.dumps(refs, ensure_ascii=False), memory["id"]))
+    return {"deleted": True}
 
 
 class SessionModeInput(BaseModel):

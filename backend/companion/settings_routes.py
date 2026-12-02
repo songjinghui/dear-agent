@@ -5,6 +5,7 @@ from typing import Literal
 from .common import *  # noqa: F403
 from .mode_prompts import DEFAULT_MODE_PROMPTS
 from .memory_embeddings import is_local_embedding_url
+from .memory_permissions import update_permissions
 
 class SettingsInput(BaseModel):
     provider: str = Field(default="openai-compatible", min_length=1, max_length=100)
@@ -15,6 +16,7 @@ class SettingsInput(BaseModel):
     max_tokens: int = Field(default=1200, ge=1, le=32000)
     context_window_tokens: int = Field(default=8192, ge=2048, le=1000000)
     use_memories_in_cloud: bool = False
+    allow_sensitive_memories: bool = False
     use_vector_memory_search: bool = False
     memory_embedding_url: str = Field(default="http://127.0.0.1:11434/api/embed", max_length=500)
     memory_embedding_model: str = Field(default="", max_length=200)
@@ -39,6 +41,8 @@ def put_settings(payload: SettingsInput) -> dict:
         raise HTTPException(400, "记忆嵌入地址必须使用本机 Ollama /api/embed 服务。")
     values = payload.model_dump(exclude={"api_key"})
     with connect() as db:
+        previous = {row["key"]: row["value"] for row in db.execute("SELECT key,value FROM settings")}
+        update_permissions(values, previous)
         for key, value in values.items():
             db.execute(
                 "INSERT INTO settings(key, value) VALUES (?, ?) "

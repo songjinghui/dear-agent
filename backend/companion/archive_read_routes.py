@@ -8,6 +8,23 @@ class ArchiveSessionTitleInput(BaseModel):
     title: str = Field(min_length=1, max_length=80)
 
 
+ARCHIVE_QUERY_STOPWORDS = {
+    "我", "你", "他", "她", "它", "的", "了", "是", "在", "有", "和", "吗", "呢", "什么",
+    "怎么", "哪个", "如何", "可以", "请", "帮", "一下", "这个", "那个", "之前", "现在",
+    "一个", "再", "跟", "复述", "发生", "告诉", "回忆", "记得", "当时", "事情",
+}
+
+
+def _archive_query_terms(query: str, *, remove_generic: bool = False) -> list[str]:
+    return list(dict.fromkeys(
+        term for token in jieba.cut(query)
+        if (term := token.strip().lower())
+        and re.fullmatch(r"[\w\u3400-\u9fff]+", term)
+        and (len(term) > 1 or not term.isascii())
+        and (not remove_generic or term not in ARCHIVE_QUERY_STOPWORDS)
+    ))
+
+
 @app.get("/api/archives/imports")
 def list_archive_imports() -> list[dict]:
     with connect() as db:
@@ -228,7 +245,7 @@ def continue_archive_session(session_id: str) -> dict:
 
 
 def search_archive_messages(query: str, limit: int = 8) -> list[dict]:
-    terms = [token.strip() for token in jieba.cut(query) if re.fullmatch(r"[\w\u3400-\u9fff]+", token.strip())]
+    terms = _archive_query_terms(query)
     segmented = " OR ".join(f'"{term}"' for term in terms[:12])
     with connect() as db:
         try:
@@ -242,7 +259,7 @@ def search_archive_messages(query: str, limit: int = 8) -> list[dict]:
         except sqlite3.OperationalError:
             rows = []
         if not rows:
-            fallback_terms = [item for item in re.findall(r"[\w\u3400-\u9fff]+", query) if len(item) > 1][:5]
+            fallback_terms = terms[:5]
             if fallback_terms:
                 where = " OR ".join("m.content LIKE ?" for _ in fallback_terms)
                 rows = db.execute(
@@ -253,7 +270,7 @@ def search_archive_messages(query: str, limit: int = 8) -> list[dict]:
 
 
 def search_history_context(query: str, exclude_session_id: str, limit: int = 5) -> list[dict]:
-    terms = [token.strip() for token in jieba.cut(query) if re.fullmatch(r"[\w\u3400-\u9fff]+", token.strip())]
+    terms = _archive_query_terms(query, remove_generic=True)
     segmented = " OR ".join(f'"{term}"' for term in terms[:12])
     with connect() as db:
         try:
@@ -268,7 +285,7 @@ def search_history_context(query: str, exclude_session_id: str, limit: int = 5) 
         except sqlite3.OperationalError:
             hits = []
         if not hits:
-            fallback_terms = [item for item in re.findall(r"[\w\u3400-\u9fff]+", query) if len(item) > 1][:5]
+            fallback_terms = terms[:5]
             if fallback_terms:
                 where = " OR ".join("m.content LIKE ?" for _ in fallback_terms)
                 hits = [dict(row) for row in db.execute(
@@ -279,6 +296,8 @@ def search_history_context(query: str, exclude_session_id: str, limit: int = 5) 
         return []
     hit_ids = {item["id"] for item in hits}
     selected: dict[tuple[str, int], dict] = {}
+    ordered_keys: list[tuple[str, int]] = []
+    neighborhoods: list[tuple[str, list[dict]]] = []
     with connect() as db:
         for hit in hits:
             rows = db.execute(
@@ -286,10 +305,25 @@ def search_history_context(query: str, exclude_session_id: str, limit: int = 5) 
                 "FROM messages m JOIN sessions s ON s.id=m.session_id WHERE m.session_id=? AND m.sequence BETWEEN ? AND ? ORDER BY m.sequence",
                 (hit["session_id"], max(1, hit["sequence"] - 1), hit["sequence"] + 1),
             ).fetchall()
-            for row in rows:
-                item = dict(row)
-                selected[(item["session_id"], item["sequence"])] = item
-    result = sorted(selected.values(), key=lambda item: (item["session_id"], item["sequence"]))
+            neighborhoods.append((hit["id"], [dict(row) for row in rows]))
+    # Keep every ranked match ahead of surrounding turns. Otherwise neighbors
+    # of a few early hits can consume the cap before later exact matches appear.
+    for hit_id, rows in neighborhoods:
+        for item in rows:
+            if item["id"] != hit_id:
+                continue
+            key = (item["session_id"], item["sequence"])
+            if key not in selected:
+                ordered_keys.append(key)
+                selected[key] = item
+            break
+    for _hit_id, rows in neighborhoods:
+        for item in rows:
+            key = (item["session_id"], item["sequence"])
+            if key not in selected:
+                ordered_keys.append(key)
+                selected[key] = item
+    result = [selected[key] for key in ordered_keys]
     for item in result:
         item["matched"] = item["id"] in hit_ids
     return result[:15]
@@ -298,7 +332,7 @@ def search_history_context(query: str, exclude_session_id: str, limit: int = 5) 
 def search_session_context(query: str, session_id: str, through_sequence: int, limit: int = 5) -> list[dict]:
     if through_sequence <= 0 or limit <= 0:
         return []
-    terms = [token.strip() for token in jieba.cut(query) if re.fullmatch(r"[\w\u3400-\u9fff]+", token.strip())]
+    terms = _archive_query_terms(query, remove_generic=True)
     segmented = " OR ".join(f'"{term}"' for term in terms[:12])
     with connect() as db:
         try:
@@ -312,7 +346,7 @@ def search_session_context(query: str, session_id: str, through_sequence: int, l
         except sqlite3.OperationalError:
             rows = []
         if not rows:
-            fallback_terms = [term for term in re.findall(r"[\w\u3400-\u9fff]+", query) if len(term) > 1][:5]
+            fallback_terms = terms[:5]
             if fallback_terms:
                 where = " OR ".join("m.content LIKE ?" for _ in fallback_terms)
                 rows = db.execute(

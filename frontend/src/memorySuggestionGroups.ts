@@ -1,5 +1,11 @@
 import type { MemorySuggestion } from "./types";
 
+export function mergeMemorySuggestions(current: MemorySuggestion[], updates: MemorySuggestion[]) {
+  const byId = new Map(current.map((item) => [item.id, item]));
+  updates.forEach((item) => byId.set(item.id, item));
+  return [...byId.values()];
+}
+
 export type MemorySuggestionGroup = {
   id: string;
   sessionId: string;

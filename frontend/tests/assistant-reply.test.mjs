@@ -40,3 +40,11 @@ test("正在通过 SSE 发送时，后台同步不会覆盖加载占位", () => 
 test("窗口聚焦或可见性同步不会在活跃请求时替换本地助手占位", () => {
   assert.match(syncSource, /if \(!sessionId \|\| busyRef\.current\) return;/);
 });
+
+test("回复期间仍可把新输入排队，或打断当前回复后发送", () => {
+  assert.match(appSource, /useChatTurnQueue/);
+  assert.match(appSource, /打断并发送/);
+  assert.match(appSource, /停止回复/);
+  assert.match(appSource, /queuedMessages/);
+  assert.doesNotMatch(appSource, /disabled=\{!draft\.trim\(\) \|\| busy\}/);
+});

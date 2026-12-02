@@ -13,6 +13,7 @@ from .context_budget import (
 )
 from .context_compactor import is_context_length_error, summary_request
 from .context_store import save_session_summary
+from .context_retrieval_budget import fit_retrieval_to_budget
 from .model_call_logs import model_call_context
 
 
@@ -55,17 +56,30 @@ async def prepare_direct_api_context(
     call_model: Callable[[dict, str, list[dict]], Awaitable[str]],
     mode: str = "chat",
     mode_prompt: str | None = None,
+    memory_as_developer_message: bool = False,
 ) -> ComposedContext:
     summary = summary_record.get("summary", "")
     through_sequence = int(summary_record.get("through_sequence", 0))
     pending = messages_after_sequence(all_messages, through_sequence)
-    context = _compose(
-        base_prompt, current_message_id, pending, session_origin, agent_definition, mode, mode_prompt,
-        summary, memories, archived_messages,
-    )
     budget = input_token_budget(
         context_window=int(settings.get("context_window_tokens", 8192)),
         max_output_tokens=int(settings.get("max_tokens", 1200)),
+    )
+    required = _compose(
+        base_prompt, current_message_id, pending, session_origin, agent_definition, mode, mode_prompt,
+        "", [], [],
+        memory_as_developer_message,
+    ).api_messages
+    required_tokens = estimate_message_tokens(required)
+    # Optional retrieval shares at most a quarter of the input budget and never
+    # consumes space required by this turn. Leave room for dialogue and summary.
+    retrieval_budget = max(0, min(budget // 4, budget - required_tokens))
+    memories, archived_messages, notice = fit_retrieval_to_budget(memories, archived_messages, retrieval_budget)
+    base_prompt += notice
+    context = _compose(
+        base_prompt, current_message_id, pending, session_origin, agent_definition, mode, mode_prompt,
+        summary, memories, archived_messages,
+        memory_as_developer_message,
     )
     if should_compact(estimate_message_tokens(context.api_messages), budget):
         older, recent = split_history_for_compaction(pending, keep_recent_messages=8)
@@ -103,6 +117,7 @@ async def prepare_direct_api_context(
             compacted = _compose(
                 base_prompt, current_message_id, recent, session_origin, agent_definition, mode, mode_prompt,
                 summary_for_context, memories, archived_messages,
+                memory_as_developer_message,
             )
             return trim_context_to_budget(compacted, budget)
 
@@ -141,6 +156,7 @@ def _compose(
     summary: str,
     memories: list[dict],
     archived_messages: list[dict],
+    memory_as_developer_message: bool = False,
 ) -> ComposedContext:
     return compose_context(
         base_prompt=base_prompt,
@@ -153,4 +169,5 @@ def _compose(
         session_summary=summary,
         memories=memories,
         archived_messages=archived_messages,
+        memory_as_developer_message=memory_as_developer_message,
     )

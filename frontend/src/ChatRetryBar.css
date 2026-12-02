@@ -1,0 +1,12 @@
+.chat-retry{display:flex;flex-direction:column;gap:10px;margin:6px 0 14px}
+.chat-retry-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 12px;border:1px dashed #d8d5ca;border-radius:8px;background:#fbfaf5;color:#7c7a70;font-size:11px}
+.chat-retry-bar button{border:1px solid #dfe3d9;background:#fff;border-radius:6px;padding:5px 12px;color:#5f725f;font-size:11px}
+.chat-retry-bar button:hover{background:#eef3ea}
+.chat-retry-bar button:disabled{opacity:.55;cursor:not-allowed}
+.chat-retry .retry-message{margin:0}
+html[data-theme="mist"] .chat-retry-bar{background:#f8fdfc;border-color:#d5e6e2;color:#526964}
+html[data-theme="mist"] .chat-retry-bar button{background:#fff;border-color:#d7e7e3;color:#4c8178}
+html[data-theme="mist"] .chat-retry-bar button:hover{background:#eaf4f1}
+html[data-theme="night"] .chat-retry-bar{background:#202824;border-color:#3a463e;color:#aab6ac}
+html[data-theme="night"] .chat-retry-bar button{background:#222a25;border-color:#3a463e;color:#c0cabf}
+html[data-theme="night"] .chat-retry-bar button:hover{background:#303b33}

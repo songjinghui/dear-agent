@@ -36,7 +36,7 @@ from .archive_format import (
 ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = Path(os.environ.get("COMPANION_DATA_DIR", ROOT / "data"))
 DB_PATH = DATA_DIR / "companion.sqlite3"
-FRONTEND_DIST = ROOT / "frontend" / "dist"
+FRONTEND_DIST = Path(os.environ.get("COMPANION_FRONTEND_DIST", ROOT / "frontend" / "dist"))
 KEYRING_SERVICE = "personal-companion-agent"
 KEYRING_USER = "model-api-key"
 cli_providers = CLIProviderRegistry()
@@ -88,6 +88,7 @@ def hydrate_message_attachments(rows: list[sqlite3.Row | dict]) -> list[dict]:
 
 
 def initialize() -> None:
+    from .materials_store import initialize_materials
     with connect() as db:
         db.executescript(
             """
@@ -283,6 +284,7 @@ def initialize() -> None:
             );
             """
         )
+        initialize_materials(db)
         memory_columns = {row["name"] for row in db.execute("PRAGMA table_info(memories)")}
         if "source_refs" not in memory_columns:
             db.execute("ALTER TABLE memories ADD COLUMN source_refs TEXT NOT NULL DEFAULT '[]'")
@@ -414,6 +416,8 @@ def read_settings() -> dict:
         "max_tokens": int(values.get("max_tokens", "1200")),
         "context_window_tokens": int(values.get("context_window_tokens", "8192")),
         "use_memories_in_cloud": values.get("use_memories_in_cloud", "false") == "true",
+        "allow_sensitive_memories": values.get("allow_sensitive_memories", "false") == "true" and values.get("use_memories_in_cloud", "false") == "true",
+        "memory_permission_revision": values.get("memory_permission_revision", "initial"),
         "use_vector_memory_search": values.get("use_vector_memory_search", "false") == "true",
         "use_archive_history": values.get("use_archive_history", "false") == "true",
         "default_mode": values.get("default_mode", "chat") if values.get("default_mode") in {"chat", "manager"} else "chat",

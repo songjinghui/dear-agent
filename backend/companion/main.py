@@ -2,6 +2,7 @@
 
 import asyncio
 
+from fastapi import HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -21,6 +22,7 @@ from . import (
     archive_organization_routes,
     attachment_routes,
     model_call_logs,
+    materials_routes,
     chat_routes,
 )
 
@@ -41,6 +43,8 @@ if FRONTEND_DIST.exists():
 
     @app.get("/{path:path}")
     def frontend(path: str):
+        if path == "api" or path.startswith("api/"):
+            raise HTTPException(404, "接口不存在；请确认后台版本与页面一致。")
         candidate = (FRONTEND_DIST / path).resolve()
         if candidate.is_file() and FRONTEND_DIST.resolve() in candidate.parents:
             return FileResponse(candidate)

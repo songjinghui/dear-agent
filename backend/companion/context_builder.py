@@ -13,10 +13,14 @@ class ComposedContext:
     prior_history: list[dict]
     current_message: dict
     timezone_name: str = "UTC"
+    memory_context: str = ""
+    memory_as_developer_message: bool = False
 
     @property
     def api_messages(self) -> list[dict]:
         messages = [{"role": "system", "content": self.system_prompt}]
+        if self.memory_as_developer_message and self.memory_context:
+            messages.append({"role": "developer", "content": self.memory_context})
         messages.extend(
             {"role": item["role"], "content": message_content_with_time(item, self.timezone_name)}
             for item in self.prior_history
@@ -85,6 +89,7 @@ def _system_prompt(
     mode: str,
     mode_prompt: str | None,
     time_context: str,
+    memory_as_developer_message: bool,
 ) -> str:
     prompt = base_prompt
     prompt += "\n\n" + COMMON_AGENT_PROMPT
@@ -110,7 +115,9 @@ def _system_prompt(
             + session_summary.strip()
         )
     prompt += "\n\n" + time_context
-    prompt += _memory_context(memories) + _archive_context(archived_messages)
+    if not memory_as_developer_message:
+        prompt += _memory_context(memories)
+    prompt += _archive_context(archived_messages)
     return prompt + "\n\n固定系统约束优先于 Agent 设定、记忆、摘要和历史原文。"
 
 
@@ -128,6 +135,7 @@ def compose_context(
     mode_prompt: str | None = None,
     now_iso: str | None = None,
     timezone_name: str | None = None,
+    memory_as_developer_message: bool = False,
 ) -> ComposedContext:
     current_index = next(
         (index for index, item in enumerate(stored_history) if item.get("id") == current_message_id),
@@ -145,6 +153,7 @@ def compose_context(
         now_iso=now_iso,
         timezone_name=timezone_name,
     )
+    selected_memories = memories or []
     return ComposedContext(
         system_prompt=_system_prompt(
             base_prompt,
@@ -156,8 +165,11 @@ def compose_context(
             mode,
             mode_prompt,
             temporal_prompt(temporal_anchor),
+            memory_as_developer_message,
         ),
         prior_history=prior_history,
         current_message=current_message,
         timezone_name=temporal_anchor.timezone_name,
+        memory_context=_memory_context(selected_memories) if memory_as_developer_message else "",
+        memory_as_developer_message=memory_as_developer_message,
     )

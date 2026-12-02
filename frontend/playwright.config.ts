@@ -21,7 +21,7 @@ export default defineConfig({
   webServer: {
     command: `"${backendPython}" -m uvicorn companion.main:app --app-dir backend --host 127.0.0.1 --port 8011`,
     cwd: projectRoot,
-    env: { ...process.env, COMPANION_DATA_DIR: testDataDir },
+    env: { ...process.env, COMPANION_DATA_DIR: testDataDir, COMPANION_FRONTEND_DIST: resolve(frontendRoot, "dist-e2e") },
     url: "http://127.0.0.1:8011/",
     reuseExistingServer: false,
     timeout: 30_000,

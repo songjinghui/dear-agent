@@ -35,25 +35,27 @@ class ModelCallLogFeatureTests(ApiFeatureTestCase):
         with (
             patch.object(chat_routes, "read_settings", side_effect=lambda: dict(settings)),
             patch.object(chat_routes.keyring, "get_password", return_value="secret-key"),
+            patch.object(common.jieba, "cut", side_effect=lambda text: text.split()),
             patch.object(chat_routes, "pending_normal_memory_suggestions", return_value=[{
                 "id": "candidate-1", "topic": "ongoing topic",
                 "content": "pending candidate", "memory_type": "working",
-            }]),
+            }, {"id": "unrelated", "topic": "other", "content": "UNRELATED_PENDING_SENTINEL", "memory_type": "working"}]),
             patch.object(chat_routes, "prepare_direct_api_context", side_effect=prepare_context),
             patch.object(chat_routes, "call_with_context_retry", side_effect=reply),
         ):
             disabled_session = create_session(SessionInput(title="memory context disabled"))
             asyncio.run(chat_routes.chat(chat_routes.ChatInput(
-                session_id=disabled_session["id"], content="first message",
+                session_id=disabled_session["id"], content="pending candidate",
             )))
             settings["use_memories_in_cloud"] = True
             enabled_session = create_session(SessionInput(title="memory context enabled"))
             asyncio.run(chat_routes.chat(chat_routes.ChatInput(
-                session_id=enabled_session["id"], content="second message",
+                session_id=enabled_session["id"], content="pending candidate",
             )))
 
         self.assertNotIn("待整理候选", captured_prompts[0])
         self.assertIn("待整理候选", captured_prompts[1])
+        self.assertNotIn("UNRELATED_PENDING_SENTINEL", captured_prompts[1])
 
     def test_logs_expire_after_thirty_days_without_deleting_newer_records(self) -> None:
         reference_time = datetime(2026, 10, 25, 15, 0, tzinfo=timezone.utc)
