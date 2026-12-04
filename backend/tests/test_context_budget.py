@@ -48,3 +48,29 @@ class ContextBudgetTests(TestCase):
         self.assertIn("固定系统规则", trimmed.system_prompt)
         self.assertEqual(trimmed.current_message["id"], "current")
         self.assertNotIn("old", [item["id"] for item in trimmed.prior_history])
+
+    def test_time_index_tracks_messages_removed_by_budget_trimming(self) -> None:
+        context = ComposedContext(
+            system_prompt="固定系统规则",
+            prior_history=[
+                {
+                    "id": "old", "role": "user", "content": "过去的内容" * 40,
+                    "created_at": "2026-10-18T09:00:00+08:00",
+                },
+                {
+                    "id": "recent", "role": "assistant", "content": "最近的回答",
+                    "created_at": "2026-10-24T09:00:00+08:00",
+                },
+            ],
+            current_message={
+                "id": "current", "role": "user", "content": "当前问题",
+                "created_at": "2026-10-25T09:00:00+08:00",
+            },
+            timezone_name="Asia/Shanghai",
+        )
+
+        trimmed = trim_context_to_budget(context, 30)
+        model_system_prompt = trimmed.system_prompt_for_messages()
+
+        self.assertNotIn("2026-10-18 09:00:00", model_system_prompt)
+        self.assertIn("第1条（当前 user）：2026-10-25 09:00:00", model_system_prompt)

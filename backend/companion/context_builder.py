@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import json
 
 from .mode_prompts import COMMON_AGENT_PROMPT, prompt_for_mode
-from .temporal_context import build_temporal_anchor, message_content_with_time, temporal_prompt
+from .temporal_context import build_temporal_anchor, message_time_prompt, temporal_prompt
 
 
 @dataclass(frozen=True)
@@ -16,18 +16,25 @@ class ComposedContext:
     memory_context: str = ""
     memory_as_developer_message: bool = False
 
+    def system_prompt_for_messages(self) -> str:
+        time_index = message_time_prompt(
+            [*self.prior_history, self.current_message],
+            self.timezone_name,
+        )
+        return f"{self.system_prompt}\n\n{time_index}" if time_index else self.system_prompt
+
     @property
     def api_messages(self) -> list[dict]:
-        messages = [{"role": "system", "content": self.system_prompt}]
+        messages = [{"role": "system", "content": self.system_prompt_for_messages()}]
         if self.memory_as_developer_message and self.memory_context:
             messages.append({"role": "developer", "content": self.memory_context})
         messages.extend(
-            {"role": item["role"], "content": message_content_with_time(item, self.timezone_name)}
+            {"role": item["role"], "content": str(item.get("content", ""))}
             for item in self.prior_history
         )
         messages.append({
             "role": self.current_message["role"],
-            "content": message_content_with_time(self.current_message, self.timezone_name),
+            "content": str(self.current_message.get("content", "")),
         })
         return messages
 

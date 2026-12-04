@@ -31,9 +31,18 @@ if ($Check) {
     return
 }
 
-$listeners = @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)
-if ($listeners.Count -gt 0) {
-    throw "Port $Port is already in use. No running service was stopped; use its terminal or choose -Port."
+$portProbe = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $Port)
+try {
+    $portProbe.Start()
+}
+catch [System.Net.Sockets.SocketException] {
+    if ($_.Exception.SocketErrorCode -eq [System.Net.Sockets.SocketError]::AddressAlreadyInUse) {
+        throw "Port $Port is already in use. No running service was stopped; use its terminal or choose -Port."
+    }
+    throw "Cannot verify port $Port is available: $($_.Exception.SocketErrorCode)."
+}
+finally {
+    $portProbe.Stop()
 }
 
 Write-Host "Shiguang: $address"

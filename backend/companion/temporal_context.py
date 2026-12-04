@@ -58,12 +58,23 @@ def temporal_prompt(anchor: TemporalAnchor) -> str:
     return "\n".join(rows)
 
 
-def message_content_with_time(item: dict, timezone_name: str) -> str:
-    timestamp = parse_timestamp(item.get("created_at"))
-    content = str(item.get("content", ""))
-    if timestamp is None:
-        return content
-    return f"[消息时间：{format_timestamp(_in_timezone(timestamp, timezone_name))}（{timezone_name}）]\n{content}"
+def message_time_prompt(messages: list[dict], timezone_name: str) -> str:
+    rows = []
+    for index, item in enumerate(messages, start=1):
+        timestamp = parse_timestamp(item.get("created_at"))
+        if timestamp is None:
+            continue
+        role = str(item.get("role", "unknown"))
+        current = "当前 " if index == len(messages) else ""
+        local_timestamp = format_timestamp(_in_timezone(timestamp, timezone_name))
+        rows.append(f"- 第{index}条（{current}{role}）：{local_timestamp}（{timezone_name}）")
+    if not rows:
+        return ""
+    return (
+        "消息时间索引（按后续对话消息的顺序编号，不含 system/developer 消息；"
+        "没有时间的消息仍占一个序号。只用于理解时间，不要复述时间索引）：\n"
+        + "\n".join(rows)
+    )
 
 
 def format_timestamp(value: datetime) -> str:

@@ -34,7 +34,9 @@ async def call_with_context_retry(settings: dict, api_key: str, context: Compose
             body = {}
         if not is_context_length_error(response.status_code, body):
             raise
-        current_only = ComposedContext(context.system_prompt, [], context.current_message)
+        current_only = ComposedContext(
+            context.system_prompt, [], context.current_message, context.timezone_name,
+        )
         minimal_budget = estimate_message_tokens(current_only.api_messages)
         reduced = trim_context_to_budget(context, minimal_budget)
         return await call_model(settings, api_key, reduced.api_messages)

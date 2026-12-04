@@ -4,7 +4,7 @@ from companion.context_builder import compose_context
 
 
 class ContextBuilderTests(TestCase):
-    def test_message_times_and_current_time_anchor_are_sent_to_the_model(self) -> None:
+    def test_message_times_are_separate_from_message_content(self) -> None:
         history = [
             {
                 "id": "previous-assistant", "role": "assistant", "content": "上次的回复",
@@ -27,14 +27,13 @@ class ContextBuilderTests(TestCase):
         self.assertIn("当前时间：2026-10-25 09:00:00", context.system_prompt)
         self.assertIn("时区：Asia/Shanghai", context.system_prompt)
         self.assertIn("距上次对话：7 天", context.system_prompt)
-        self.assertEqual(
-            context.api_messages[1]["content"],
-            "[消息时间：2026-10-18 09:00:00（Asia/Shanghai）]\n上次的回复",
-        )
-        self.assertEqual(
-            context.api_messages[-1]["content"],
-            "[消息时间：2026-10-25 09:00:00（Asia/Shanghai）]\n今天想继续聊聊",
-        )
+        model_system_prompt = context.system_prompt_for_messages()
+        self.assertIn("第1条（assistant）：2026-10-18 09:00:00（Asia/Shanghai）", model_system_prompt)
+        self.assertIn("第2条（当前 user）：2026-10-25 09:00:00（Asia/Shanghai）", model_system_prompt)
+        self.assertIn("不要复述时间索引", model_system_prompt)
+        self.assertEqual(context.api_messages[1]["content"], "上次的回复")
+        self.assertEqual(context.api_messages[-1]["content"], "今天想继续聊聊")
+        self.assertNotIn("[消息时间：", "\n".join(item["content"] for item in context.api_messages))
 
     def test_current_message_is_separated_once_for_api_and_cli(self) -> None:
         history = [

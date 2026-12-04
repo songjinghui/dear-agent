@@ -452,7 +452,7 @@ async def chat(payload: ChatInput) -> dict:
             )
             return StreamingResponse(
                 stream_cli_chat(settings["provider"], payload.session_id, session["origin"], user_message,
-                                content, context.system_prompt, context.prior_history, isolated=isolated,
+                                content, context.system_prompt_for_messages(), context.prior_history, isolated=isolated,
                                 permission_revision=settings.get("memory_permission_revision", "initial")),
                 media_type="text/event-stream",
                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
