@@ -78,6 +78,54 @@ class ArchiveAnalysisFeatureTests(ApiFeatureTestCase):
         self.assertEqual(refs[0]["archive_id"], "graph-archive")
         extract.assert_awaited_once()
 
+    def test_archive_analysis_persists_at_most_eight_graphiti_candidates_per_chunk(self) -> None:
+        timestamp = common.now()
+        job_id = str(uuid.uuid4())
+        with common.connect() as db:
+            db.execute(
+                "INSERT INTO archive_imports(id,source_platform,expected_parts,created_at,updated_at) VALUES ('limit-archive','test',1,?,?)",
+                (timestamp, timestamp),
+            )
+            db.execute(
+                "INSERT INTO sessions(id,title,created_at,updated_at,origin,source_platform,import_id,source_conversation_id) "
+                "VALUES ('limit-session','候选上限测试',?,?,'imported','test','limit-archive','conversation-limit')",
+                (timestamp, timestamp),
+            )
+            db.execute(
+                "INSERT INTO messages(id,session_id,role,content,speaker,created_at,sequence,source_message_id,source_timestamp) "
+                "VALUES ('limit-user-message','limit-session','user','我喜欢按计划安排生活','user',?,1,'source-limit',?)",
+                (timestamp, timestamp),
+            )
+            db.execute(
+                "INSERT INTO archive_analysis_jobs(id,archive_id,session_id,status,created_at,updated_at) "
+                "VALUES (?, 'limit-archive', 'limit-session', 'queued', ?, ?)",
+                (job_id, timestamp, timestamp),
+            )
+        candidates = [{
+            "content": f"Graphiti 候选 {index}", "topic": "测试",
+            "memory_type": "semantic", "evidence_type": "explicit_fact", "importance": 3,
+            "rationale": "用于验证每块候选数量上限。", "message_ids": ["limit-user-message"],
+        } for index in range(1, 10)]
+
+        with (
+            patch(
+                "companion.archive_analysis_routes.call_analysis_provider_with_retry",
+                new=AsyncMock(return_value='{"summary":"候选上限测试"}'),
+            ),
+            patch(
+                "companion.archive_analysis_routes.extract_archive_memory_candidates",
+                new=AsyncMock(return_value=candidates),
+            ),
+        ):
+            asyncio.run(run_archive_analysis(job_id))
+
+        with common.connect() as db:
+            saved_candidates = db.execute(
+                "SELECT content FROM archive_memory_candidates WHERE job_id=? ORDER BY rowid", (job_id,),
+            ).fetchall()
+        self.assertEqual(len(saved_candidates), 8)
+        self.assertEqual([item["content"] for item in saved_candidates], [f"Graphiti 候选 {index}" for index in range(1, 9)])
+
     def test_archive_analysis_uses_selected_cli_provider(self) -> None:
         class RecordingProvider:
             display_name = "Codex Agent"

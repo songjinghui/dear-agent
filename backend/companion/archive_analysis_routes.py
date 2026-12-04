@@ -396,7 +396,8 @@ async def run_archive_analysis(job_id: str) -> None:
                 job_id, job["archive_id"], job["session_id"], session["title"],
                 session["source_platform"] or "", records,
             )
-            for candidate in raw_candidates:
+            added_this_chunk = 0
+            for candidate in raw_candidates[:8]:
                 if not isinstance(candidate, dict):
                     continue
                 content = candidate.get("content")
@@ -433,6 +434,8 @@ async def run_archive_analysis(job_id: str) -> None:
                     with connect() as db:
                         db.execute("UPDATE archive_memory_candidates SET source_refs=?,topic=? WHERE id=? AND status='pending'", (json.dumps(merged, ensure_ascii=False), topic, candidate_id))
                     continue
+                if added_this_chunk >= 8:
+                    break
                 candidate_id = str(uuid.uuid4())
                 rationale = candidate.get("rationale") if isinstance(candidate.get("rationale"), str) else ""
                 with connect() as db:
@@ -444,6 +447,7 @@ async def run_archive_analysis(job_id: str) -> None:
                         (candidate_id, job_id, job["archive_id"], job["session_id"], content.strip(), topic, memory_type, evidence_type, importance, sensitivity, rationale[:1000], json.dumps(source_refs, ensure_ascii=False), now()),
                     )
                 seen_candidates[normalized] = (candidate_id, source_refs, topic)
+                added_this_chunk += 1
             processed_chars += chunk_chars
             checkpoint_sequence = records[-1]["sequence"]
             checkpoint_text_part = records[-1]["text_part"]
