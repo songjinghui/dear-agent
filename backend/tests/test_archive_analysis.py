@@ -2,10 +2,10 @@ import asyncio
 import json
 import uuid
 from datetime import datetime, timedelta, timezone
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from companion import common
-from companion.archive_analysis_routes import CandidateDecision, call_analysis_provider, decide_archive_memory_candidate
+from companion.archive_analysis_routes import CandidateDecision, call_analysis_provider, decide_archive_memory_candidate, run_archive_analysis
 from companion.archive_retry import claim_due_archive_analysis_retries
 from companion.archive_organization_routes import (
     candidate_batches, claim_queued_candidate_organizations, parse_organization_groups,
@@ -17,6 +17,67 @@ from tests.support import ApiFeatureTestCase
 
 
 class ArchiveAnalysisFeatureTests(ApiFeatureTestCase):
+    def test_archive_memory_candidates_come_from_graphiti_not_summary_model(self) -> None:
+        timestamp = common.now()
+        job_id = str(uuid.uuid4())
+        with common.connect() as db:
+            db.execute(
+                "INSERT INTO archive_imports(id,source_platform,expected_parts,created_at,updated_at) VALUES ('graph-archive','test',1,?,?)",
+                (timestamp, timestamp),
+            )
+            db.execute(
+                "INSERT INTO sessions(id,title,created_at,updated_at,origin,source_platform,import_id,source_conversation_id) "
+                "VALUES ('graph-session','旅行记录',?,?,'imported','test','graph-archive','conversation-1')",
+                (timestamp, timestamp),
+            )
+            db.execute(
+                "INSERT INTO messages(id,session_id,role,content,speaker,created_at,sequence,source_message_id,source_timestamp) "
+                "VALUES ('graph-user-message','graph-session','user','我喜欢独自旅行','user',?,1,'source-1',?)",
+                (timestamp, timestamp),
+            )
+            db.execute(
+                "INSERT INTO archive_analysis_jobs(id,archive_id,session_id,status,created_at,updated_at) "
+                "VALUES (?, 'graph-archive', 'graph-session', 'queued', ?, ?)",
+                (job_id, timestamp, timestamp),
+            )
+        model_response = json.dumps({
+            "summary": "用户聊到旅行",
+            "candidates": [{
+                "content": "不能保存这条由摘要模型生成的记忆", "memory_type": "semantic",
+                "evidence_type": "preference", "message_ids": ["graph-user-message"],
+            }],
+        }, ensure_ascii=False)
+        graph_facts = [{
+            "content": "用户偏好独自旅行", "topic": "旅行偏好", "memory_type": "semantic",
+            "evidence_type": "inference", "importance": 3,
+            "rationale": "Graphiti 从用户原话抽取，待用户核对。",
+            "message_ids": ["graph-user-message"],
+        }]
+
+        with (
+            patch(
+                "companion.archive_analysis_routes.call_analysis_provider_with_retry",
+                new=AsyncMock(return_value=model_response),
+            ),
+            patch(
+                "companion.archive_analysis_routes.extract_archive_memory_candidates",
+                new=AsyncMock(return_value=graph_facts), create=True,
+            ) as extract,
+        ):
+            asyncio.run(run_archive_analysis(job_id))
+
+        with common.connect() as db:
+            candidates = db.execute(
+                "SELECT content,source_refs,status FROM archive_memory_candidates WHERE job_id=?", (job_id,),
+            ).fetchall()
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(candidates[0]["content"], "用户偏好独自旅行")
+        self.assertEqual(candidates[0]["status"], "pending")
+        refs = json.loads(candidates[0]["source_refs"])
+        self.assertEqual(refs[0]["message_id"], "graph-user-message")
+        self.assertEqual(refs[0]["archive_id"], "graph-archive")
+        extract.assert_awaited_once()
+
     def test_archive_analysis_uses_selected_cli_provider(self) -> None:
         class RecordingProvider:
             display_name = "Codex Agent"
