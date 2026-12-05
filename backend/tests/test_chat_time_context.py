@@ -26,7 +26,6 @@ class ChatTimeContextTests(ApiFeatureTestCase):
             patch.object(chat_routes.keyring, "get_password", return_value="test-key"),
             patch.object(chat_routes, "prepare_direct_api_context", side_effect=prepare),
             patch.object(chat_routes, "call_with_context_retry", new=AsyncMock(return_value="模型回复")),
-            patch.object(chat_routes, "process_agent_response", return_value={"reply": "模型回复", "memory_suggestions": []}),
         ):
             asyncio.run(chat_routes.chat(chat_routes.ChatInput(session_id=session["id"], content="继续聊")))
 

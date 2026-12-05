@@ -22,3 +22,23 @@ export function pageFromPathname(pathname: string): Page {
 export function pathForPage(page: Page) {
   return routeByPage[page];
 }
+
+export function scrollPageToBottom() {
+  const documentHeight = Math.max(document.documentElement.scrollHeight, document.body.scrollHeight);
+  window.scrollTo(0, documentHeight);
+}
+
+export type PageScrollPositions = Partial<Record<Page, number>>;
+
+export function rememberPageScroll(positions: PageScrollPositions, page: Page, scrollY: number) {
+  positions[page] = scrollY;
+}
+
+export function restorePageScroll(page: Page, positions: PageScrollPositions) {
+  const savedScrollY = positions[page];
+  if (savedScrollY !== undefined) {
+    window.scrollTo(0, savedScrollY);
+    return;
+  }
+  scrollPageToBottom();
+}

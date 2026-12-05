@@ -2,13 +2,13 @@ from unittest import TestCase
 from unittest.mock import patch
 import hashlib
 
-from companion import memory_context
+from companion import common, memory_context
 from tests.support import ApiFeatureTestCase
 
 
 class MemoryRetrievalTests(ApiFeatureTestCase):
     def test_sensitive_memory_preview_returns_one_request_fingerprint_and_excludes_private(self) -> None:
-        from companion import chat_routes, common
+        from companion import chat_routes, common, memory_preview
 
         with self.subTest("preview is local and exposes only sensitive candidates"):
             with common.connect() as db:
@@ -25,8 +25,8 @@ class MemoryRetrievalTests(ApiFeatureTestCase):
                 "use_memories_in_cloud": True,
                 "use_vector_memory_search": False,
             }
-            with patch.object(chat_routes, "read_settings", return_value=settings), \
-                 patch.object(chat_routes, "search_relevant_memories", return_value=candidates), \
+            with patch.object(memory_preview, "read_settings", return_value=settings), \
+                 patch.object(memory_preview, "search_relevant_memories", return_value=candidates), \
                  patch.object(memory_context.jieba, "cut", side_effect=lambda text: ["亲密关系", "困难"]):
                 preview = chat_routes.preview_sensitive_memories(
                     chat_routes.MemoryPreviewInput(session_id="preview-session", content="亲密关系怎么聊")
@@ -153,6 +153,7 @@ class MemoryRetrievalTests(ApiFeatureTestCase):
             )
             for key, value in {
                 "use_vector_memory_search": "true",
+                "use_memories_in_cloud": "true",
                 "memory_embedding_model": "test-embed",
                 "memory_embedding_url": "http://127.0.0.1:11434/api/embed",
             }.items():
@@ -171,3 +172,146 @@ class MemoryRetrievalTests(ApiFeatureTestCase):
 
         self.assertEqual([item["id"] for item in selected], ["movie-preference"])
         self.assertNotIn("严格私密的家庭经历", embedded_texts)
+
+    def test_permission_revocation_after_selection_blocks_embedding_request(self) -> None:
+        from companion.memory_routes import search_relevant_memories
+
+        with common.connect() as db:
+            for key, value in {
+                "use_vector_memory_search": "true", "use_memories_in_cloud": "false",
+                "memory_embedding_model": "test-embed",
+                "memory_embedding_url": "http://127.0.0.1:11434/api/embed",
+            }.items():
+                db.execute(
+                    "INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (key, value),
+                )
+
+        with patch("companion.memory_routes.search_vector_memories") as embed:
+            search_relevant_memories("旅行", limit=4, vector_search=True, permission_revision="old-grant")
+
+        embed.assert_not_called()
+
+    def test_sensitive_memory_content_is_not_embedded_without_sensitive_consent(self) -> None:
+        from companion.memory_embeddings import search_vector_memories
+
+        sensitive_text = "用户正在接受心理治疗"
+        normal_text = "用户喜欢安静的咖啡馆"
+        with common.connect() as db:
+            db.execute(
+                "INSERT INTO memories(id,content,memory_type,importance,source,confirmation,sensitivity,created_at,updated_at) "
+                "VALUES ('sensitive-embed',?,'semantic',3,'test','confirmed','sensitive','now','now')", (sensitive_text,),
+            )
+            db.execute(
+                "INSERT INTO memories(id,content,memory_type,importance,source,confirmation,sensitivity,created_at,updated_at) "
+                "VALUES ('normal-embed',?,'semantic',3,'test','confirmed','normal','now','now')", (normal_text,),
+            )
+            for key, value in {
+                "use_vector_memory_search": "true", "use_memories_in_cloud": "true",
+                "allow_sensitive_memories": "false", "memory_embedding_model": "test-embed",
+                "memory_embedding_url": "http://127.0.0.1:11434/api/embed",
+            }.items():
+                db.execute(
+                    "INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (key, value),
+                )
+
+        calls = []
+
+        def fake_embed(texts, _model, _endpoint):
+            calls.append(list(texts))
+            return [[1.0, 0.0] for _ in texts]
+
+        with patch("companion.memory_embeddings.embed_texts", side_effect=fake_embed):
+            matches = search_vector_memories("咖啡", 4, permission_revision="initial")
+
+        self.assertNotIn(sensitive_text, [text for call in calls for text in call])
+        self.assertEqual({item["id"] for item in matches}, {"normal-embed"})
+
+    def test_memory_deleted_while_embedding_does_not_recreate_its_cache(self) -> None:
+        from companion.memory_embeddings import search_vector_memories
+        from companion.memory_routes import MemoryInput, create_memory, delete_memory
+
+        memory = create_memory(MemoryInput(content="用户喜欢海边", memory_type="semantic"))
+        with common.connect() as db:
+            for key, value in {
+                "use_vector_memory_search": "true", "use_memories_in_cloud": "true",
+                "allow_sensitive_memories": "false", "memory_embedding_model": "test-embed",
+                "memory_embedding_url": "http://127.0.0.1:11434/api/embed",
+            }.items():
+                db.execute(
+                    "INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (key, value),
+                )
+
+        def delete_during_embed(texts, _model, _endpoint):
+            if memory["content"] in texts:
+                delete_memory(memory["id"])
+            return [[1.0, 0.0] for _ in texts]
+
+        with patch("companion.memory_embeddings.embed_texts", side_effect=delete_during_embed):
+            matches = search_vector_memories("海边", 4, permission_revision="initial")
+
+        self.assertEqual(matches, [])
+        with common.connect() as db:
+            self.assertEqual(db.execute(
+                "SELECT COUNT(*) FROM memory_embeddings WHERE memory_id=?", (memory["id"],),
+            ).fetchone()[0], 0)
+
+    def test_memory_deleted_during_query_embedding_is_not_sent_for_embedding(self):
+        from companion.memory_embeddings import search_vector_memories
+        from companion.memory_routes import MemoryInput, create_memory, delete_memory
+
+        memory = create_memory(MemoryInput(content="删除后不得再发送的 embedding 正文", memory_type="semantic"))
+        with common.connect() as db:
+            for key, value in {
+                "use_vector_memory_search": "true", "use_memories_in_cloud": "true",
+                "allow_sensitive_memories": "false", "memory_embedding_model": "test-embed",
+                "memory_embedding_url": "http://127.0.0.1:11434/api/embed",
+            }.items():
+                db.execute(
+                    "INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (key, value),
+                )
+
+        calls = []
+
+        def delete_during_query_embed(texts, _model, _endpoint):
+            calls.append(list(texts))
+            if texts == ["检索查询"]:
+                delete_memory(memory["id"])
+            return [[1.0, 0.0] for _ in texts]
+
+        with patch("companion.memory_embeddings.embed_texts", side_effect=delete_during_query_embed):
+            matches = search_vector_memories("检索查询", 4, permission_revision="initial")
+
+        self.assertEqual(matches, [])
+        self.assertNotIn(memory["content"], [text for call in calls for text in call])
+
+    def test_inactive_memories_are_not_selected_for_context(self) -> None:
+        candidate = {
+            "id": "inactive", "content": "用户喜欢看电影", "sensitivity": "normal",
+            "confirmation": "confirmed", "status": "inactive",
+        }
+        with patch.object(memory_context.jieba, "cut", side_effect=lambda text: ["电影"]):
+            selected = memory_context.select_memories_for_context("电影推荐", [candidate])
+        self.assertEqual(selected, [])
+
+    def test_maintenance_scan_pages_all_sqlite_memories_without_answer_top_k(self) -> None:
+        from companion.memory_routes import iter_memories_for_maintenance
+
+        rows = [
+            (f"legacy-{index:03d}", f"旧记忆内容 {index}", "semantic", 3, "legacy", "confirmed",
+             "normal", "2026-10-01", "2026-10-01", None, "[]")
+            for index in range(73)
+        ]
+        with common.connect() as db:
+            db.executemany(
+                "INSERT INTO memories(id,content,memory_type,importance,source,confirmation,sensitivity,"
+                "created_at,updated_at,expires_at,source_refs) VALUES (?,?,?,?,?,?,?,?,?,?,?)", rows,
+            )
+
+        scanned = list(iter_memories_for_maintenance(page_size=7))
+
+        self.assertEqual(len(scanned), 73)
+        self.assertEqual({item["id"] for item in scanned}, {row[0] for row in rows})

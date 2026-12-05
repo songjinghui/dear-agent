@@ -150,11 +150,6 @@ class SessionFeatureTests(ApiFeatureTestCase):
                 (session["id"], "openai-compatible", "memory_injection_fingerprint", "fingerprint"),
             )
             db.execute(
-                "INSERT INTO external_materials(id,session_id,source_url,title,content,content_type,coverage,status,fetched_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?)",
-                ("delete-material", session["id"], "https://example.com", "材料", "材料内容", "text", "完整", "ready", now()),
-            )
-            db.execute(
                 "INSERT INTO memories(id,content,memory_type,created_at,updated_at,source_refs) VALUES (?,?,?,?,?,?)",
                 (
                     "kept-memory", "用户确认过的长期记忆", "semantic", now(), now(),
@@ -186,10 +181,6 @@ class SessionFeatureTests(ApiFeatureTestCase):
             )
             self.assertEqual(
                 db.execute("SELECT COUNT(*) FROM provider_session_state WHERE session_id=?", (session["id"],)).fetchone()[0],
-                0,
-            )
-            self.assertEqual(
-                db.execute("SELECT COUNT(*) FROM external_materials WHERE session_id=?", (session["id"],)).fetchone()[0],
                 0,
             )
             self.assertEqual(

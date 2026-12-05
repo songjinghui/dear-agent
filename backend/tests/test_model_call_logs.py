@@ -434,6 +434,10 @@ class ModelCallLogFeatureTests(ApiFeatureTestCase):
                 "INSERT INTO sessions(id,title,created_at,updated_at,mode,origin) VALUES (?,?,?,?,?,?)",
                 (session_id, "CLI 测试", timestamp, timestamp, "chat", "native"),
             )
+            db.execute(
+                "INSERT INTO messages(id,session_id,role,content,created_at,sequence) VALUES (?,?,?,?,?,1)",
+                ("user-1", session_id, "user", "测试", timestamp),
+            )
 
         class FakeProvider:
             display_name = "Fake CLI"
@@ -475,6 +479,10 @@ class ModelCallLogFeatureTests(ApiFeatureTestCase):
             db.execute(
                 "INSERT INTO sessions(id,title,created_at,updated_at,mode,origin) VALUES (?,?,?,?,?,?)",
                 (session_id, "CLI 断连测试", timestamp, timestamp, "chat", "native"),
+            )
+            db.execute(
+                "INSERT INTO messages(id,session_id,role,content,created_at,sequence) VALUES (?,?,?,?,?,1)",
+                ("user-1", session_id, "user", "测试", timestamp),
             )
 
         class DelayedProvider:

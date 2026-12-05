@@ -43,6 +43,8 @@ def put_settings(payload: SettingsInput) -> dict:
     with connect() as db:
         previous = {row["key"]: row["value"] for row in db.execute("SELECT key,value FROM settings")}
         update_permissions(values, previous)
+        if values["memory_permission_revision"] != previous.get("memory_permission_revision", "initial"):
+            db.execute("DELETE FROM memory_embeddings")
         for key, value in values.items():
             db.execute(
                 "INSERT INTO settings(key, value) VALUES (?, ?) "

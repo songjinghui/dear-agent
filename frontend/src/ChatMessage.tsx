@@ -8,6 +8,7 @@ type ChatMessageProps = {
   waiting: boolean;
   streaming: boolean;
   revealing: boolean;
+  highlighted?: boolean;
   onRevealComplete: () => void;
 };
 
@@ -23,6 +24,7 @@ export function ChatMessage({
   waiting,
   streaming,
   revealing,
+  highlighted = false,
   onRevealComplete,
 }: ChatMessageProps) {
   const speaker = message.origin === "imported"
@@ -30,13 +32,13 @@ export function ChatMessage({
     : message.role === "assistant" ? "拾光" : "你";
 
   return (
-    <article className={`message ${message.role}`}>
+      <article id={`chat-message-${message.id}`} className={`message ${message.role} ${highlighted ? "source-target" : ""}`} aria-current={highlighted ? "location" : undefined}>
       <div className="avatar">{message.role === "assistant" ? "拾" : "我"}</div>
       <div className="message-body">
         <div className="message-label">
           {speaker}
-          <time className="message-time" dateTime={message.created_at}>
-            {formatMessageTime(message.created_at)}
+          <time className="message-time" dateTime={message.source_timestamp || message.created_at}>
+            {formatMessageTime(message.source_timestamp || message.created_at)}
           </time>
           {message.origin === "imported" && <small className="message-origin">历史导入</small>}
           {message.origin === "continued" && <small className="message-origin">续聊</small>}

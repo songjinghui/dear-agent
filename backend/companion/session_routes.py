@@ -77,7 +77,6 @@ def create_session(payload: SessionInput = SessionInput()) -> dict:
         existing = db.execute(
             "SELECT s.* FROM sessions s WHERE s.origin='native' "
             "AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.session_id=s.id) "
-            "AND NOT EXISTS (SELECT 1 FROM external_materials e WHERE e.session_id=s.id) "
             "ORDER BY s.updated_at DESC LIMIT 1"
         ).fetchone()
         if existing:

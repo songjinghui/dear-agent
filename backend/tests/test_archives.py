@@ -4,7 +4,10 @@ import json
 import zipfile
 from pathlib import Path
 
+from fastapi.testclient import TestClient
+
 from companion import common
+from companion import family_memory_review_routes  # noqa: F401 - register the read-only local package route
 from companion.archive_import_routes import (
     PENDING_ARCHIVE_PREVIEWS, SelectedArchiveImport, discard_archive_preview,
     extract_archive_zip, import_archive_package, import_selected_archive, preview_archive_files,
@@ -22,6 +25,128 @@ from tests.support import archive_jsonl
 
 
 class ArchiveFeatureTests(ApiFeatureTestCase):
+    def test_opening_family_archive_messages_endpoint_leaves_database_unchanged(self) -> None:
+        timestamp = common.now()
+        with common.connect() as db:
+            db.execute(
+                "INSERT INTO archive_imports(id,source_platform,expected_parts,created_at,updated_at) VALUES (?,?,?,?,?)",
+                ("family-review-archive", "test", 1, timestamp, timestamp),
+            )
+            db.execute(
+                "INSERT INTO sessions(id,title,created_at,updated_at,origin,source_platform,import_id,source_conversation_id) "
+                "VALUES ('family-review-session','Family review',?,?, 'imported','test','family-review-archive','family-review-session')",
+                (timestamp, timestamp),
+            )
+            db.execute(
+                "INSERT INTO messages(id,session_id,role,content,speaker,created_at,sequence,source_timestamp) "
+                "VALUES ('family-review-message','family-review-session','user','read-only source','user',?,1,?)",
+                (timestamp, timestamp),
+            )
+
+        def database_snapshot() -> dict[str, list[tuple]]:
+            with common.connect() as db:
+                table_names = [row[0] for row in db.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+                ).fetchall()]
+                return {
+                    table: sorted(
+                        (tuple(row) for row in db.execute(f'SELECT * FROM "{table}"').fetchall()),
+                        key=repr,
+                    )
+                    for table in table_names
+                }
+
+        before = database_snapshot()
+        response = TestClient(common.app).get("/api/archives/sessions/family-review-session/messages")
+        after = database_snapshot()
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["session"]["import_id"], "family-review-archive")
+        self.assertEqual(response.json()["items"][0]["id"], "family-review-message")
+        self.assertEqual(after, before, "opening the read-only archive session must not mutate any database table")
+
+    def test_exact_archive_message_read_uses_all_source_ids_and_does_not_start_analysis(self) -> None:
+        timestamp = common.now()
+        with common.connect() as db:
+            db.execute(
+                "INSERT INTO archive_imports(id,source_platform,expected_parts,created_at,updated_at) VALUES (?,?,?,?,?)",
+                ("source-archive", "test", 1, timestamp, timestamp),
+            )
+            for session_id, message_id, content in (
+                ("source-session", "source-message", "精确来源原文"),
+                ("other-session", "other-message", "另一会话的内容"),
+            ):
+                db.execute(
+                    "INSERT INTO sessions(id,title,created_at,updated_at,origin,source_platform,import_id,source_conversation_id) "
+                    "VALUES (?, ?, ?, ?, 'imported', 'test', 'source-archive', ?)",
+                    (session_id, session_id, timestamp, timestamp, session_id),
+                )
+                db.execute(
+                    "INSERT INTO messages(id,session_id,role,content,speaker,created_at,sequence,source_timestamp) "
+                    "VALUES (?, ?, 'user', ?, 'user', ?, 1, ?)",
+                    (message_id, session_id, content, timestamp, timestamp),
+                )
+            db.execute("UPDATE messages SET sequence=1000 WHERE id='source-message'")
+            db.executemany(
+                "INSERT INTO messages(id,session_id,role,content,speaker,created_at,sequence,source_timestamp) "
+                "VALUES (?, 'source-session', 'user', 'filler', 'user', ?, ?, ?)",
+                [(f"filler-{index}", timestamp, index, timestamp) for index in range(1, 101)],
+            )
+            db.execute(
+                "INSERT INTO archive_analysis_jobs(id,archive_id,session_id,status,created_at,updated_at) "
+                "VALUES ('existing-job', 'source-archive', 'source-session', 'complete', ?, ?)",
+                (timestamp, timestamp),
+            )
+
+        client = TestClient(common.app)
+        response = client.get(
+            "/api/archives/source-archive/sessions/source-session/messages/source-message",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["id"], "source-message")
+        self.assertEqual(response.json()["content"], "精确来源原文")
+        self.assertEqual(response.json()["sequence"], 1000)
+        self.assertEqual(response.json()["page_offset"], 100)
+        self.assertEqual(
+            client.get("/api/archives/source-archive/sessions/source-session/messages/other-message").status_code,
+            404,
+        )
+        self.assertEqual(
+            client.get("/api/archives/wrong-archive/sessions/source-session/messages/source-message").status_code,
+            404,
+        )
+        with common.connect() as db:
+            jobs = [tuple(row) for row in db.execute(
+                "SELECT id,status,updated_at FROM archive_analysis_jobs ORDER BY id",
+            ).fetchall()]
+        self.assertEqual(jobs, [("existing-job", "complete", timestamp)])
+
+    def test_local_comparison_package_endpoint_reads_persisted_snapshot_only(self) -> None:
+        package_dir = Path(common.DATA_DIR) / "reports"
+        package_dir.mkdir(parents=True)
+        package_path = package_dir / "family-memory-review-2026-12-05.v1.json"
+        temporary_input = Path(common.DATA_DIR) / "rerun-output.json"
+        temporary_database = Path(common.DATA_DIR) / "companion.sqlite3"
+        temporary_input.write_text('{"candidates": []}', encoding="utf-8")
+        temporary_database.write_bytes(b"isolated temporary sqlite placeholder")
+        package_path.write_text(json.dumps({
+            "schema_version": 1,
+            "selected_source_ids": [{"archive_id": "a", "session_id": "s", "message_id": "m"}],
+            "source_records": [{"source_key": {"archive_id": "a", "session_id": "s", "message_id": "m"}}],
+            "rerun_candidates": [{"id": f"candidate-{index}"} for index in range(41)],
+        }), encoding="utf-8")
+        temporary_input.unlink()
+        temporary_database.unlink()
+
+        response = TestClient(common.app).get("/api/archive-memory-reviews/family-2026-12-05")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["schema_version"], 1)
+        self.assertEqual(len(response.json()["selected_source_ids"]), 1)
+        self.assertEqual(len(response.json()["rerun_candidates"]), 41)
+        self.assertFalse(temporary_input.exists())
+        self.assertFalse(temporary_database.exists())
+
     def test_rename_imported_session_updates_archive_list_and_detail(self) -> None:
         records = [json.loads(line) for line in archive_jsonl("rename-archive").splitlines()]
         staging = Path(common.DATA_DIR) / "rename-archive"

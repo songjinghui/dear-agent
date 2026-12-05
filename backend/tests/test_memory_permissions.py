@@ -32,6 +32,30 @@ class MemoryPermissionTests(ApiFeatureTestCase):
         self.assertFalse(self.save(use_memories_in_cloud=False).get("allow_sensitive_memories", True))
         self.assertFalse(self.save(use_memories_in_cloud=True).get("allow_sensitive_memories", True))
 
+    def test_permission_revision_change_purges_cached_memory_embeddings(self):
+        self.save(use_memories_in_cloud=True, use_vector_memory_search=True)
+        with common.connect() as db:
+            db.execute(
+                "INSERT INTO memories(id,content,memory_type,importance,source,confirmation,sensitivity,created_at,updated_at) "
+                "VALUES ('cached-memory','用户喜欢散步','semantic',3,'test','confirmed','normal','now','now')"
+            )
+            db.execute(
+                "INSERT INTO memory_embeddings(memory_id,model,content_hash,vector_json) VALUES ('cached-memory','m','h','[1]')"
+            )
+
+        self.save(use_memories_in_cloud=False)
+
+        with common.connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM memory_embeddings").fetchone()[0], 0)
+
+    def test_external_memory_export_requires_current_selected_memory_references(self):
+        from companion.memory_permissions import memory_selection_is_current
+
+        self.save(use_memories_in_cloud=True)
+        revision = common.read_settings()["memory_permission_revision"]
+
+        self.assertFalse(memory_selection_is_current(revision, []))
+
     def test_response_continuation_does_not_cross_permission_change(self):
         from companion.session_routes import create_session, SessionInput
         sid = create_session(SessionInput(title="isolated"))["id"]
@@ -52,12 +76,12 @@ class MemoryPermissionTests(ApiFeatureTestCase):
         state = {}
         context = ProviderTurnContext("session", "continue", "prompt", [{"role": "user", "content": "history"}],
                                       self.temp_data.name, state.get, state.__setitem__)
-        with scoped_cli_context(context, False, "grant-1") as granted:
+        with scoped_cli_context(context, "grant-1") as granted:
             granted.set_state("thread_id", "sensitive-thread")
             old_directory = granted.data_dir
-        with scoped_cli_context(context, False, "grant-1") as same:
+        with scoped_cli_context(context, "grant-1") as same:
             self.assertEqual(same.get_state("thread_id"), "sensitive-thread")
-        with scoped_cli_context(context, False, "revoked-2") as revoked:
+        with scoped_cli_context(context, "revoked-2") as revoked:
             self.assertIsNone(revoked.get_state("thread_id"))
             self.assertEqual(revoked.prior_history, context.prior_history)
             self.assertNotEqual(revoked.data_dir, old_directory)

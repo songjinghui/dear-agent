@@ -37,7 +37,7 @@ test("说话方名称和简短时间显示在同一行，且不拼进回复正�
   assert.ok(speaker >= 0, "聊天消息应显示说话方名称");
   assert.ok(timestamp > speaker, "说话方名称应显示在时间前面");
   assert.ok(content > timestamp, "回复正文应位于名称和时间之后");
-  assert.match(chatMessageSource, /formatMessageTime\(message\.created_at\)/);
+  assert.match(chatMessageSource, /formatMessageTime\(message\.source_timestamp \|\| message\.created_at\)/);
   assert.match(chatMessageSource, /date\.getMonth\(\) \+ 1/);
   assert.match(chatMessageSource, /date\.getDate\(\)/);
   assert.match(chatMessageSource, /date\.getHours\(\)/);

@@ -1,0 +1,8 @@
+.archive-source-preview{display:block;margin:10px 12px;padding:9px 10px;border-radius:8px;background:var(--surface-muted,#f7f7f2)}
+.archive-source-preview>summary{color:#58725a;font-size:11px;cursor:pointer}
+.archive-source-message{margin-top:9px;padding:10px;border:1px solid var(--line,#e6e5dc);border-radius:7px;background:var(--surface,#fff)}
+.archive-source-message>div{display:flex;justify-content:space-between;gap:10px}
+.archive-source-message small,.archive-source-message p{font-size:11px;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere}
+.archive-source-message p{margin:7px 0}
+.archive-source-message small{color:var(--muted,#858980)}
+.archive-source-unavailable{color:#a84d42;font-size:11px}

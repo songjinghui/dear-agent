@@ -11,10 +11,10 @@ class RetrievalTopicTests(TestCase):
         with patch.object(common.jieba, "cut", side_effect=lambda text: text.split()):
             self.assertEqual(retrieval_query("继续", history), "旅行")
 
-    def test_material_request_is_a_topic_boundary_not_a_path_back_to_private_topic(self):
+    def test_followup_after_a_link_message_reuses_that_message_as_the_topic(self):
         history = [{"role": "user", "content": text} for text in ["健康", "总结 https://example.com/a", "再试试"]]
         with patch.object(common.jieba, "cut", side_effect=lambda text: text.split()):
-            self.assertEqual(retrieval_query("继续", history), "")
+            self.assertEqual(retrieval_query("继续", history), "总结")
 
     def test_followup_word_with_a_new_topic_does_not_restore_old_topic(self):
         history = [{"role": "user", "content": "健康"}]

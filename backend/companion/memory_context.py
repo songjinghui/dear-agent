@@ -43,6 +43,8 @@ def _is_eligible(
     allow_sensitive: bool = False,
     approved_sensitive: dict[str, str] | None = None,
 ) -> bool:
+    if memory.get("status", "active") != "active":
+        return False
     sensitivity = memory.get("sensitivity", "normal")
     approved_fingerprint = (approved_sensitive or {}).get(str(memory.get("id", "")))
     approved_for_this_version = approved_fingerprint == memory_fingerprint(memory.get("content", ""))

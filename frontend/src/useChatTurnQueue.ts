@@ -4,7 +4,6 @@ export type QueuedChatTurn = {
   id: string;
   sessionId: string;
   content: string;
-  readLinks: boolean;
 };
 
 type RunTurn = (turn: QueuedChatTurn, signal: AbortSignal) => Promise<void>;

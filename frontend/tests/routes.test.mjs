@@ -35,4 +35,50 @@ test("页面导航会写入浏览器历史，并响应后退和前进", async ()
   assert.match(source, /pageFromPathname\(window\.location\.pathname\)/);
   assert.match(source, /window\.history\.pushState/);
   assert.match(source, /window\.addEventListener\("popstate"/);
+  assert.match(source, /rememberPageScroll\(pageScrollPositions\.current,\s*page,\s*window\.scrollY\)/);
+  assert.match(source, /restorePageScroll\(page,\s*pageScrollPositions\.current\)/);
+  assert.match(source, /rememberPageScroll\(pageScrollPositions\.current,\s*activePageRef\.current,\s*window\.scrollY\)/);
+});
+
+test("切换页面时滚动到新页面的底部", async () => {
+  const { scrollPageToBottom } = await loadRoutes();
+  const previousWindow = globalThis.window;
+  const previousDocument = globalThis.document;
+  const calls = [];
+  globalThis.window = { scrollTo: (...args) => calls.push(args) };
+  globalThis.document = { documentElement: { scrollHeight: 1800 }, body: { scrollHeight: 2100 } };
+
+  try {
+    scrollPageToBottom();
+    assert.deepEqual(calls, [[0, 2100]]);
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+  }
+});
+
+test("页面切换恢复各自的滚动位置，不把会话位置带到记忆页", async () => {
+  const { rememberPageScroll, restorePageScroll } = await loadRoutes();
+  const previousWindow = globalThis.window;
+  const previousDocument = globalThis.document;
+  const calls = [];
+  globalThis.window = { scrollTo: (...args) => calls.push(args) };
+  globalThis.document = { documentElement: { scrollHeight: 1800 }, body: { scrollHeight: 2100 } };
+  const positions = {};
+
+  try {
+    rememberPageScroll(positions, "memories", 540);
+    rememberPageScroll(positions, "chat", 1980);
+    restorePageScroll("memories", positions);
+    restorePageScroll("chat", positions);
+    restorePageScroll("archives", positions);
+    assert.deepEqual(calls, [[0, 540], [0, 1980], [0, 2100]]);
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+  }
 });

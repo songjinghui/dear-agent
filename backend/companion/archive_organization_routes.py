@@ -256,7 +256,10 @@ def decide_candidate_group(job_id: str, group_id: str, payload: dict) -> dict:
     action = payload.get("action")
     if action not in {"approve", "reject"}:
         raise HTTPException(422, "操作必须是 approve 或 reject。")
+    if action == "approve":
+        raise HTTPException(422, "主题组只负责归类；请在组内逐条审核并采纳候选。")
     with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT * FROM archive_memory_candidate_organizations WHERE job_id=?", (job_id,)).fetchone()
         if not row or row["status"] != "complete":
             raise HTTPException(404, "主题分组不存在或尚未完成。")
@@ -268,35 +271,23 @@ def decide_candidate_group(job_id: str, group_id: str, payload: dict) -> dict:
             return {"status": group["status"]}
         candidate_ids = group["candidate_ids"]
         placeholders = ",".join("?" for _ in candidate_ids)
-        candidates = db.execute(
-            f"SELECT * FROM archive_memory_candidates WHERE id IN ({placeholders}) AND job_id=? AND status='pending'",
+        candidate_rows = db.execute(
+            f"SELECT id FROM archive_memory_candidates WHERE id IN ({placeholders}) AND job_id=? AND status='pending'",
             (*candidate_ids, job_id),
         ).fetchall()
-        if len(candidates) != len(candidate_ids):
+        if len(candidate_rows) != len(candidate_ids):
             raise HTTPException(409, "组内候选状态已变化，请刷新后再操作。")
-        if action == "reject":
-            db.execute(f"UPDATE archive_memory_candidates SET status='rejected' WHERE id IN ({placeholders})", candidate_ids)
-            group["status"] = "rejected"
-            db.execute("UPDATE archive_memory_candidate_organizations SET groups_json=?,updated_at=? WHERE job_id=?", (json.dumps(groups, ensure_ascii=False), now(), job_id))
-            return {"status": "rejected"}
-
-    content = "\n\n".join(f"• {candidate['content']}" for candidate in candidates)
-    source_refs: list[dict] = []
-    seen: set[tuple[str, int]] = set()
-    for candidate in candidates:
-        for ref in json.loads(candidate["source_refs"] or "[]"):
-            key = (ref.get("message_id", ""), int(ref.get("sequence", 0)))
-            if key not in seen:
-                seen.add(key)
-                source_refs.append(ref)
-    memory_id = str(uuid.uuid4())
-    memory = upsert_memory(memory_id, MemoryInput(
-        content=content, memory_type=group["memory_type"], importance=group["importance"], sensitivity=group["sensitivity"],
-    ), source="导入档案聚合记忆审核采纳", source_refs=source_refs)
-    with connect() as db:
-        placeholders = ",".join("?" for _ in group["candidate_ids"])
-        db.execute(f"UPDATE archive_memory_candidates SET status='superseded' WHERE id IN ({placeholders}) AND status='pending'", group["candidate_ids"])
-        group["status"] = "approved"
-        group["memory_id"] = memory_id
-        db.execute("UPDATE archive_memory_candidate_organizations SET groups_json=?,updated_at=? WHERE job_id=?", (json.dumps(groups, ensure_ascii=False), now(), job_id))
-    return memory
+        changed = db.execute(
+            f"UPDATE archive_memory_candidates SET status='rejected' WHERE id IN ({placeholders}) AND job_id=? AND status='pending'",
+            (*candidate_ids, job_id),
+        ).rowcount
+        if changed != len(candidate_ids):
+            raise HTTPException(409, "组内候选状态已变化；没有忽略任何候选，请刷新后再操作。")
+        group["status"] = "rejected"
+        updated = db.execute(
+            "UPDATE archive_memory_candidate_organizations SET groups_json=?,updated_at=? WHERE job_id=? AND status='complete'",
+            (json.dumps(groups, ensure_ascii=False), now(), job_id),
+        ).rowcount
+        if updated != 1:
+            raise HTTPException(409, "主题分组状态已变化；没有忽略候选，请刷新后再操作。")
+    return {"status": "rejected"}

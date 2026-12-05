@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field
 from .providers import CLIProviderRegistry, ProviderTurnContext
 from .providers.codex import CodexProvider
 from .mode_prompts import DEFAULT_MODE_PROMPTS
+from .memory_migrations import migrate_memory_operations
 from .archive_format import (
     ArchiveFormatError, FORMAT_NAME, FORMAT_VERSION, MAX_PART_BYTES, MAX_IMAGE_BYTES,
     MAX_IMAGES_PER_PART, IMAGE_MIME_BY_SUFFIX, image_mime_type, validate_archive, iter_records,
@@ -88,7 +89,7 @@ def hydrate_message_attachments(rows: list[sqlite3.Row | dict]) -> list[dict]:
 
 
 def initialize() -> None:
-    from .materials_store import initialize_materials
+    from .feature_cleanup import discard_external_materials
     with connect() as db:
         db.executescript(
             """
@@ -164,7 +165,8 @@ def initialize() -> None:
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 expires_at TEXT,
-                source_refs TEXT NOT NULL DEFAULT '[]'
+                source_refs TEXT NOT NULL DEFAULT '[]',
+                status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','inactive'))
             );
             CREATE TABLE IF NOT EXISTS memory_embeddings (
                 memory_id TEXT PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE,
@@ -190,6 +192,43 @@ def initialize() -> None:
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 UNIQUE(message_id, content)
+            );
+            CREATE TABLE IF NOT EXISTS memory_operations (
+                operation_id TEXT PRIMARY KEY,
+                user_message_id TEXT NOT NULL UNIQUE REFERENCES messages(id) ON DELETE CASCADE,
+                reply_message_id TEXT UNIQUE REFERENCES messages(id) ON DELETE CASCADE,
+                plan_json TEXT NOT NULL,
+                status TEXT NOT NULL CHECK(status IN ('prepared','committed','candidate_overflow')),
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS memory_events (
+                id TEXT PRIMARY KEY,
+                operation_id TEXT NOT NULL REFERENCES memory_operations(operation_id) ON DELETE CASCADE,
+                memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+                event_index INTEGER NOT NULL,
+                event_type TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                UNIQUE(operation_id,event_index)
+            );
+            CREATE TABLE IF NOT EXISTS memory_outbox (
+                id TEXT PRIMARY KEY,
+                operation_id TEXT NOT NULL,
+                memory_id TEXT NOT NULL,
+                event_index INTEGER NOT NULL,
+                payload_json TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','projecting','projected','failed','stale')),
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                available_at TEXT NOT NULL DEFAULT '',
+                lease_until TEXT,
+                last_error TEXT, projection_version INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(operation_id,event_index)
+            );
+            CREATE TABLE IF NOT EXISTS memory_tombstones (
+                memory_id TEXT PRIMARY KEY,
+                deleted_at TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS archive_imports (
                 id TEXT PRIMARY KEY,
@@ -243,6 +282,9 @@ def initialize() -> None:
                 total_chars INTEGER NOT NULL DEFAULT 0,
                 checkpoint_sequence INTEGER NOT NULL DEFAULT 0,
                 checkpoint_text_part INTEGER NOT NULL DEFAULT 0,
+                candidate_extraction_version INTEGER NOT NULL DEFAULT 1,
+                extraction_checkpoint_sequence INTEGER NOT NULL DEFAULT 0,
+                extraction_checkpoint_text_part INTEGER NOT NULL DEFAULT 0,
                 supplemented_through_sequence INTEGER NOT NULL DEFAULT 0,
                 automatic_retries INTEGER NOT NULL DEFAULT 0,
                 retry_after TEXT,
@@ -284,7 +326,42 @@ def initialize() -> None:
             );
             """
         )
-        initialize_materials(db)
+        from .memory_topic_catalog import initialize_memory_topic_schema
+
+        initialize_memory_topic_schema(db)
+        migrate_memory_operations(db)
+        outbox_foreign_keys = db.execute("PRAGMA foreign_key_list(memory_outbox)").fetchall()
+        if outbox_foreign_keys:
+            db.execute("ALTER TABLE memory_outbox RENAME TO memory_outbox_legacy")
+            db.execute(
+                "CREATE TABLE memory_outbox ("
+                "id TEXT PRIMARY KEY,operation_id TEXT NOT NULL,memory_id TEXT NOT NULL,event_index INTEGER NOT NULL,"
+                "payload_json TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending' "
+                "CHECK(status IN ('pending','projecting','projected','failed','stale')),"
+                "created_at TEXT NOT NULL,updated_at TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,"
+                "available_at TEXT NOT NULL DEFAULT '',lease_until TEXT,last_error TEXT,projection_version INTEGER NOT NULL DEFAULT 0,"
+                "UNIQUE(operation_id,event_index))"
+            )
+            db.execute(
+                "INSERT INTO memory_outbox(id,operation_id,memory_id,event_index,payload_json,status,created_at,updated_at) "
+                "SELECT id,operation_id,memory_id,event_index,payload_json,"
+                "CASE WHEN status='cleanup_pending' THEN 'pending' ELSE status END,created_at,updated_at "
+                "FROM memory_outbox_legacy"
+            )
+            db.execute("DROP TABLE memory_outbox_legacy")
+        outbox_columns = {row["name"] for row in db.execute("PRAGMA table_info(memory_outbox)")}
+        for name, definition in {
+            "attempts": "INTEGER NOT NULL DEFAULT 0",
+            "available_at": "TEXT NOT NULL DEFAULT ''",
+            "lease_until": "TEXT",
+            "last_error": "TEXT", "projection_version": "INTEGER NOT NULL DEFAULT 0",
+        }.items():
+            if name not in outbox_columns:
+                db.execute(f"ALTER TABLE memory_outbox ADD COLUMN {name} {definition}")
+        db.execute("UPDATE memory_outbox SET available_at=created_at WHERE available_at='' ")
+        db.execute("CREATE INDEX IF NOT EXISTS memory_outbox_ready ON memory_outbox(status,available_at,created_at)")
+        db.execute("CREATE INDEX IF NOT EXISTS memory_outbox_memory_version ON memory_outbox(memory_id,projection_version)")
+        discard_external_materials(db)
         memory_columns = {row["name"] for row in db.execute("PRAGMA table_info(memories)")}
         if "source_refs" not in memory_columns:
             db.execute("ALTER TABLE memories ADD COLUMN source_refs TEXT NOT NULL DEFAULT '[]'")
@@ -358,7 +435,15 @@ def initialize() -> None:
         if "attachment_count" not in archive_part_columns:
             db.execute("ALTER TABLE archive_import_parts ADD COLUMN attachment_count INTEGER NOT NULL DEFAULT 0")
         analysis_job_columns = {row["name"] for row in db.execute("PRAGMA table_info(archive_analysis_jobs)")}
-        for name in ("checkpoint_sequence", "checkpoint_text_part", "supplemented_through_sequence", "automatic_retries"):
+        if "candidate_extraction_version" not in analysis_job_columns:
+            # Existing jobs used the capped legacy extractor; new jobs explicitly use version 1.
+            db.execute(
+                "ALTER TABLE archive_analysis_jobs ADD COLUMN candidate_extraction_version INTEGER NOT NULL DEFAULT 0"
+            )
+        for name in (
+            "checkpoint_sequence", "checkpoint_text_part", "extraction_checkpoint_sequence",
+            "extraction_checkpoint_text_part", "supplemented_through_sequence", "automatic_retries",
+        ):
             if name not in analysis_job_columns:
                 db.execute(f"ALTER TABLE archive_analysis_jobs ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0")
         if "retry_after" not in analysis_job_columns:
@@ -376,6 +461,9 @@ def initialize() -> None:
             db.execute("ALTER TABLE memory_suggestions ADD COLUMN evidence_refs TEXT NOT NULL DEFAULT '[]'")
         if "topic" not in suggestion_columns:
             db.execute("ALTER TABLE memory_suggestions ADD COLUMN topic TEXT NOT NULL DEFAULT ''")
+        memory_columns = {row["name"] for row in db.execute("PRAGMA table_info(memories)")}
+        if "status" not in memory_columns:
+            db.execute("ALTER TABLE memories ADD COLUMN status TEXT NOT NULL DEFAULT 'active'")
         for key, value in {
             "provider": "openai-compatible",
             "api_protocol": "chat_completions",

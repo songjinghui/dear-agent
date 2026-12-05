@@ -19,8 +19,20 @@ MODEL_CALL_LOG_RETENTION_DAYS = 30
 
 
 @contextmanager
-def model_call_context(purpose: str, session_id: str | None = None):
-    token = _call_context.set({"purpose": purpose, "session_id": session_id})
+def model_call_context(
+    purpose: str, session_id: str | None = None, *,
+    memory_permission_revision: str | None = None, memory_contents: list[str] | None = None,
+    memory_requires_sensitive: bool = False, memory_references: list[dict] | None = None,
+    approved_sensitive: dict[str, str] | None = None,
+):
+    token = _call_context.set({
+        "purpose": purpose, "session_id": session_id,
+        "memory_permission_revision": memory_permission_revision,
+        "memory_contents": list(memory_contents or []),
+        "memory_requires_sensitive": memory_requires_sensitive,
+        "memory_references": [dict(item) for item in (memory_references or [])],
+        "approved_sensitive": dict(approved_sensitive or {}),
+    })
     try:
         yield
     finally:

@@ -45,10 +45,21 @@ export function preferenceActions({ settings, settingsDraft, apiKey, setSettings
       memory_type: String(data.get("memory_type") || "semantic"),
       importance: Number(data.get("importance") || 3),
       sensitivity: String(data.get("sensitivity") || "normal"),
+      topic_id: String(data.get("topic_id") || "uncategorized"),
     };
     try {
-      if (editingMemory && editingMemory !== "new") await api(`/api/memories/${editingMemory.id}`, { method: "PUT", body: JSON.stringify(payload) });
-      else await api("/api/memories", { method: "POST", body: JSON.stringify(payload) });
+      if (editingMemory && editingMemory !== "new") {
+        const { topic_id, ...memoryPayload } = payload;
+        const factChanged = editingMemory.content !== payload.content
+          || editingMemory.memory_type !== payload.memory_type
+          || editingMemory.importance !== payload.importance
+          || editingMemory.sensitivity !== payload.sensitivity
+          || Boolean(editingMemory.expires_at);
+        if (factChanged) await api(`/api/memories/${editingMemory.id}`, { method: "PUT", body: JSON.stringify(memoryPayload) });
+        if (editingMemory.topic_id !== topic_id) {
+          await api(`/api/memories/${editingMemory.id}/topic`, { method: "PUT", body: JSON.stringify({ topic_id }) });
+        }
+      } else await api("/api/memories", { method: "POST", body: JSON.stringify(payload) });
       setEditingMemory(null); await refreshMemories(memorySearch); setNotice("记忆已保存"); window.setTimeout(() => setNotice(""), 2800);
     } catch (e) { setError((e as Error).message); }
   }

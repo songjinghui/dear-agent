@@ -4,8 +4,8 @@
 .session-more{flex:none;width:22px;height:28px;border:0;background:transparent;color:#a1a49b;font-size:14px;line-height:1;border-radius:6px;opacity:0}
 .session-row:hover .session-more,.session-row:focus-within .session-more,.session-row.menu-open .session-more{opacity:1}
 .session-more:hover{background:#e7e8e1;color:#5f725f}
-.session-menu{display:flex;gap:6px;padding:2px 4px 8px 14px}
-.session-menu button{border:1px solid #e5e4dc;background:#fff;border-radius:5px;padding:4px 9px;color:#6f756c;font-size:10px}
+.session-menu{position:fixed;z-index:4;display:flex;min-width:96px;flex-direction:column;gap:2px;padding:5px;border:1px solid #e5e4dc;border-radius:8px;background:#fff;box-shadow:0 8px 18px #393c2a18}
+.session-menu button{border:0;background:transparent;border-radius:5px;padding:6px 8px;text-align:left;color:#6f756c;font-size:11px}
 .session-menu button:hover{background:#f2f4ee}
 .session-menu button.danger{color:#b8877c}
 .session-menu button:disabled{opacity:.45;cursor:not-allowed}
@@ -17,11 +17,13 @@
 .session-rename-actions .primary{background:#587360;border-color:#587360;color:#fff}
 .session-rename-actions button:disabled{opacity:.5;cursor:not-allowed}
 html[data-theme="mist"] .session-more:hover{background:#d8e8e4;color:#4c8178}
+html[data-theme="mist"] .session-menu{background:#fbfdfc;border-color:#dce8e5}
 html[data-theme="mist"] .session-menu button,html[data-theme="mist"] .session-rename-actions button{background:#fbfdfc;border-color:#dce8e5;color:#4f625e}
 html[data-theme="mist"] .session-rename input{background:#fff;border-color:#dce8e5;color:#34413e}
 html[data-theme="mist"] .session-rename-actions .primary{background:#527e77;border-color:#527e77;color:#fff}
 html[data-theme="night"] .session-more{color:#9aa69b}
 html[data-theme="night"] .session-more:hover{background:#2b3730;color:#c0cabf}
+html[data-theme="night"] .session-menu{background:#222a25;border-color:#3a463e;box-shadow:0 8px 18px #0006}
 html[data-theme="night"] .session-menu button,html[data-theme="night"] .session-rename-actions button{background:#222a25;border-color:#3a463e;color:#c3cdc2}
 html[data-theme="night"] .session-menu button:hover{background:#303b33}
 html[data-theme="night"] .session-menu button.danger,html[data-theme="night"] .session-rename-actions button:disabled{color:#d09d8f}

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from contextlib import nullcontext
 from typing import Literal
 
 from .common import *  # noqa: F403
@@ -109,10 +110,10 @@ def _group_source_refs(rows: list[dict]) -> list[dict]:
     return refs
 
 
-def save_memory_suggestions(session_id: str, message_id: str, candidates: list[dict]) -> list[dict]:
+def save_memory_suggestions(session_id: str, message_id: str, candidates: list[dict], *, db=None) -> list[dict]:
     timestamp = now()
     touched_ids = []
-    with connect() as db:
+    with (connect() if db is None else nullcontext(db)) as db:
         valid_source = db.execute(
             "SELECT 1 FROM messages WHERE id=? AND session_id=? AND role='user'",
             (message_id, session_id),
@@ -160,7 +161,7 @@ def save_memory_suggestions(session_id: str, message_id: str, candidates: list[d
                 )
                 touched_ids.append(target["id"])
                 continue
-            suggestion_id = str(uuid.uuid4())
+            suggestion_id = candidate.get("suggestion_id") or str(uuid.uuid4())
             cursor = db.execute(
                 "INSERT OR IGNORE INTO memory_suggestions(id,session_id,message_id,content,topic,memory_type,importance,sensitivity,evidence,evidence_refs,rationale,expires_at,status,created_at,updated_at) "
                 "VALUES (?,?,?,?,?,?,?,?,?,?,?,?, 'pending',?,?)",

@@ -215,7 +215,7 @@ def list_archive_messages(session_id: str, limit: int = 100, offset: int = 0) ->
         if not session:
             raise HTTPException(404, "历史会话不存在。")
         rows = db.execute(
-            "SELECT id,role,content,created_at,speaker,speaker_label,sequence,source_timestamp FROM messages WHERE session_id=? ORDER BY sequence LIMIT ? OFFSET ?",
+            "SELECT id,role,content,created_at,speaker,speaker_label,sequence,source_timestamp FROM messages WHERE session_id=? ORDER BY sequence,id LIMIT ? OFFSET ?",
             (session_id, limit, max(0, offset)),
         ).fetchall()
         summaries = db.execute(
@@ -224,6 +224,24 @@ def list_archive_messages(session_id: str, limit: int = 100, offset: int = 0) ->
         ).fetchall()
         total = db.execute("SELECT COUNT(*) FROM messages WHERE session_id=?", (session_id,)).fetchone()[0]
     return {"session": dict(session), "items": hydrate_message_attachments(rows), "summaries": [dict(row) for row in summaries], "total": total, "limit": limit, "offset": max(0, offset)}
+
+
+@app.get("/api/archives/{archive_id}/sessions/{session_id}/messages/{message_id}")
+def get_archive_message(archive_id: str, session_id: str, message_id: str) -> dict:
+    """Read one exact imported source message without consulting analysis state."""
+    with connect() as db:
+        row = db.execute(
+            "SELECT m.id,m.session_id,m.role,m.content,m.created_at,m.speaker,m.speaker_label,m.sequence,m.source_timestamp,"
+            "s.import_id AS archive_id,s.title AS session_title,s.source_platform,"
+            "(SELECT (COUNT(*) / 100) * 100 FROM messages earlier WHERE earlier.session_id=m.session_id "
+            "AND (earlier.sequence<m.sequence OR (earlier.sequence=m.sequence AND earlier.id<m.id))) AS page_offset "
+            "FROM messages m JOIN sessions s ON s.id=m.session_id "
+            "WHERE s.import_id=? AND s.id=? AND m.id=? AND s.origin IN ('imported','continued')",
+            (archive_id, session_id, message_id),
+        ).fetchone()
+    if not row:
+        raise HTTPException(404, "原始来源消息不存在或引用已失效。")
+    return hydrate_message_attachments([row])[0]
 
 
 @app.post("/api/archives/sessions/{session_id}/continue")

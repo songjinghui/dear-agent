@@ -1,5 +1,6 @@
 from unittest import TestCase
 import asyncio
+import json
 from unittest.mock import patch
 
 from companion import chat_routes, common
@@ -96,6 +97,107 @@ class MemoryInjectionChatTests(ApiFeatureTestCase):
 
             return Response()
 
+    def test_cli_memory_revocation_scrubs_prompt_before_provider_run(self):
+        session_id = create_session(SessionInput(title="CLI 记忆撤权"))["id"]
+        user_message = {
+            "id": "cli-memory-user", "session_id": session_id, "role": "user",
+            "content": "继续", "created_at": common.now(), "speaker": "user", "sequence": 1,
+        }
+        with common.connect() as db:
+            db.execute(
+                "INSERT INTO messages(id,session_id,role,content,created_at,speaker,sequence) "
+                "VALUES (:id,:session_id,:role,:content,:created_at,:speaker,:sequence)",
+                user_message,
+            )
+        secret = "CLI_REVOKED_MEMORY_SENTINEL"
+
+        class FakeProvider:
+            display_name = "Fake CLI"
+
+            def __init__(self):
+                self.prompt = None
+
+            async def run_turn(self, context, _on_delta):
+                self.prompt = context.prompt
+                return "已继续。"
+
+        provider = FakeProvider()
+
+        async def collect():
+            return [chunk async for chunk in chat_routes.stream_cli_chat(
+                "fake-cli", session_id, "native", user_message, "继续",
+                f"系统提示\n记忆：{secret}", [], permission_revision="old-grant",
+                memory_contents=[secret],
+                memory_references=[{
+                    "id": "missing-memory", "content": secret, "sensitivity": "normal", "expires_at": None,
+                }],
+            )]
+
+        with patch.object(chat_routes.cli_providers, "get", return_value=provider):
+            events = asyncio.run(collect())
+
+        self.assertIsNotNone(provider.prompt)
+        self.assertNotIn(secret, provider.prompt)
+        self.assertTrue(any('"type": "done"' in event for event in events), json.dumps(events))
+
+    def test_legacy_exact_sensitive_approval_remains_in_actual_provider_payload(self):
+        from companion.memory_context import memory_fingerprint
+        from companion.memory_routes import MemoryInput, create_memory
+
+        session_id = create_session(SessionInput(title="旧版单次敏感授权"))["id"]
+        secret = "用户正在处理亲密关系中的困难"
+        memory = create_memory(MemoryInput(content=secret, memory_type="semantic", sensitivity="sensitive"))
+        settings = {
+            **common.read_settings(), "provider": "openai-compatible", "api_protocol": "chat_completions",
+            "base_url": "https://api.example.com/v1", "model": "test-model",
+            "use_memories_in_cloud": True, "allow_sensitive_memories": False,
+            "use_archive_history": False, "use_vector_memory_search": False,
+            "memory_permission_revision": "legacy-grant",
+        }
+        with common.connect() as db:
+            for key, value in {
+                "use_memories_in_cloud": "true", "allow_sensitive_memories": "false",
+                "memory_permission_revision": "legacy-grant",
+            }.items():
+                db.execute(
+                    "INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (key, value),
+                )
+        requests = []
+        approval = {memory["id"]: memory_fingerprint(secret)}
+
+        class ChatClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_args):
+                return None
+
+            async def post(self, _url, json, **_kwargs):
+                requests.append(json)
+
+                class Response:
+                    def raise_for_status(self):
+                        return None
+
+                    def json(self):
+                        return {"choices": [{"message": {"content": "已回复。"}}]}
+
+                return Response()
+
+        with patch.object(chat_routes, "read_settings", return_value=settings), \
+             patch.object(chat_routes.keyring, "get_password", return_value="test-key"), \
+             patch.object(chat_routes, "retrieval_query", return_value="亲密关系 困难"), \
+             patch.object(chat_routes, "search_relevant_memories", return_value=[memory]), \
+             patch.object(chat_routes.jieba, "cut", side_effect=lambda text: ["亲密关系", "困难"] if text else []), \
+             patch.object(chat_routes.httpx, "AsyncClient", side_effect=lambda **_: ChatClient()):
+            asyncio.run(chat_routes.chat(chat_routes.ChatInput(
+                session_id=session_id, content="继续聊这个话题", sensitive_approvals=approval,
+            )))
+
+        self.assertEqual(len(requests), 1)
+        self.assertIn(secret, str(requests[0]))
+
     def test_responses_reinjects_same_memory_only_on_first_and_eleventh_user_turn(self):
         session_id = create_session(SessionInput(title="记忆注入间隔"))["id"]
         memory = {
@@ -119,6 +221,7 @@ class MemoryInjectionChatTests(ApiFeatureTestCase):
 
         with patch.object(chat_routes, "read_settings", return_value=settings), \
              patch.object(chat_routes.keyring, "get_password", return_value="test-key"), \
+             patch.object(chat_routes, "_memory_export_authorized", return_value=True), \
              patch.object(chat_routes, "retrieval_query", return_value="旅行计划"), \
              patch.object(chat_routes, "search_relevant_memories", return_value=[memory]), \
              patch.object(chat_routes, "select_memories_for_context", side_effect=select_memory), \
@@ -151,6 +254,7 @@ class MemoryInjectionChatTests(ApiFeatureTestCase):
 
         with patch.object(chat_routes, "read_settings", side_effect=[settings, settings, {**settings, "memory_permission_revision": "permission-2"}]), \
              patch.object(chat_routes.keyring, "get_password", return_value="test-key"), \
+             patch.object(chat_routes, "_memory_export_authorized", return_value=True), \
              patch.object(chat_routes, "retrieval_query", return_value="旅行"), \
              patch.object(chat_routes, "search_relevant_memories", return_value=[first, updated]), \
              patch.object(chat_routes, "select_memories_for_context", side_effect=select_memory), \
@@ -163,3 +267,103 @@ class MemoryInjectionChatTests(ApiFeatureTestCase):
         self.assertNotIn(first["content"], prompts[1])
         self.assertIn(updated["content"], prompts[1])
         self.assertIn(updated["content"], prompts[2])
+
+    def test_revoked_permission_scrubs_memory_from_actual_http_payload(self):
+        memory_text = "用户有一个只应在授权时发送的旅行偏好"
+        sent = []
+
+        class Client:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_args):
+                return None
+
+            async def post(self, _url, json, **_kwargs):
+                sent.append(json)
+
+                class Response:
+                    def raise_for_status(self):
+                        return None
+
+                    def json(self):
+                        return {"choices": [{"message": {"content": "已回复。"}}]}
+
+                return Response()
+
+        settings = {
+            "base_url": "https://api.example.com/v1", "model": "test-model",
+            "api_protocol": "chat_completions", "temperature": 0.2, "max_tokens": 100,
+        }
+        revoked = {"memory_permission_revision": "revoked-2", "use_memories_in_cloud": False,
+                   "allow_sensitive_memories": False}
+        with patch.object(chat_routes, "read_settings", return_value=revoked), \
+             patch.object(chat_routes.httpx, "AsyncClient", side_effect=lambda **_: Client()):
+            with __import__("companion.model_call_logs", fromlist=["model_call_context"]).model_call_context(
+                "对话", "memory-session", memory_permission_revision="grant-1", memory_contents=[memory_text],
+            ):
+                asyncio.run(chat_routes.call_model(settings, "test-key", [
+                    {"role": "system", "content": f"记忆上下文：{memory_text}"},
+                    {"role": "user", "content": "继续聊旅行"},
+                ]))
+
+        self.assertEqual(len(sent), 1)
+        self.assertNotIn(memory_text, str(sent[0]))
+
+    def test_memory_deleted_after_context_build_is_scrubbed_before_http_send(self):
+        from companion.memory_routes import MemoryInput, create_memory, delete_memory
+        from companion.model_call_logs import get_model_call_log
+
+        memory = create_memory(MemoryInput(content="用户偏好低噪音环境", memory_type="semantic"))
+        with common.connect() as db:
+            for key, value in {
+                "use_memories_in_cloud": "true", "allow_sensitive_memories": "false",
+                "memory_permission_revision": "grant-1",
+            }.items():
+                db.execute(
+                    "INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (key, value),
+                )
+        sent = []
+
+        class Client:
+            async def __aenter__(self):
+                delete_memory(memory["id"])
+                return self
+
+            async def __aexit__(self, *_args):
+                return None
+
+            async def post(self, _url, json, **_kwargs):
+                sent.append(json)
+
+                class Response:
+                    def raise_for_status(self):
+                        return None
+
+                    def json(self):
+                        return {"choices": [{"message": {"content": "已回复。"}}]}
+
+                return Response()
+
+        settings = {
+            "base_url": "https://api.example.com/v1", "model": "test-model",
+            "api_protocol": "chat_completions", "temperature": 0.2, "max_tokens": 100,
+        }
+        with patch.object(chat_routes.httpx, "AsyncClient", side_effect=lambda **_: Client()):
+            with __import__("companion.model_call_logs", fromlist=["model_call_context"]).model_call_context(
+                "对话", "memory-session", memory_permission_revision="grant-1",
+                memory_contents=[memory["content"]], memory_references=[{
+                    "id": memory["id"], "content": memory["content"], "sensitivity": "normal", "expires_at": None,
+                }],
+            ):
+                asyncio.run(chat_routes.call_model(settings, "test-key", [
+                    {"role": "system", "content": f"记忆上下文：{memory['content']}"},
+                    {"role": "user", "content": "接着聊"},
+                ]))
+
+        self.assertEqual(len(sent), 1)
+        self.assertNotIn(memory["content"], str(sent[0]))
+        logs = __import__("companion.model_call_logs", fromlist=["list_model_call_logs"]).list_model_call_logs()
+        detail = get_model_call_log(logs["items"][0]["id"])
+        self.assertNotIn(memory["content"], str(detail["request"]))
